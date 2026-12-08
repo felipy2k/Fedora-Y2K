@@ -29,7 +29,7 @@ The NVIDIA driver (`akmod-nvidia`) is a kernel module that requires signing to w
 
 | 🗂️ Component | 💿 Size | 📝 Notes |
 |---|---|---|
-| 🎬 Codecs (ffmpeg + GStreamer stack) | ~25 MB | |
+| 🎬 Codecs (ffmpeg + GStreamer + HEIC/DVD/VLC extras) | ~40 MB | |
 | 🌐 Browsers (Chrome + Firefox + Tor) | ~350 MB | |
 | 🎥 Multimedia apps (VLC, Audacity, Darktable, HandBrake, EasyEffects, OBS) | ~300 MB | |
 | 🎨 Graphics / 3D (Inkscape, Blender) | ~400 MB | Blender alone is ~300 MB |
@@ -116,17 +116,22 @@ Run `bash Fedora-Y2K.sh --version` to print the revision.
 ### 🎬 Multimedia Codecs
 - 🔄 Swaps `ffmpeg-free` → full `ffmpeg` (H.264, H.265, AAC, MP3…) — **idempotent**
 - 🎛️ Full GStreamer stack — **DNF5 compatible** (individual packages, no broken group commands)
+- 🔐 OpenH264 (Cisco) for Firefox/WebRTC
+- 🖼️ `libheif-freeworld` → HEIC/HEIF photos (iPhone) in Loupe and thumbnails
+- 💿 `libdvdcss` → encrypted DVD playback (RPM Fusion tainted)
+- 🎞️ `vlc-plugins-freeworld` → H.264/HEVC/AAC in Fedora's VLC build
 - ⚡ Hardware acceleration auto-detected by GPU (numeric PCI vendor IDs):
   - 🔴 **AMD** → `mesa-va-drivers-freeworld` + `mesa-vdpau-drivers-freeworld`
-  - 🔵 **Intel** → `intel-media-driver` + `libva-intel-driver`
-  - 🟢 **NVIDIA** → handled by the dedicated driver section
+  - 🔵 **Intel** → full `intel-media-driver` (swapped in for Fedora's stripped `libva-intel-media-driver`) + `libva-intel-driver` for older chips
+  - 🟢 **NVIDIA** → `libva-nvidia-driver`, installed by the dedicated driver section
+- ✅ Final verification `[9]` checks every codec package and the hardware decode driver for your GPU
 
 ---
 
 ### 🖥️ NVIDIA Driver + CUDA
 - 🔍 GPU detection via PCI class/vendor IDs, with a sysfs fallback when `lspci` is missing
 - 🔐 Secure Boot check — pauses if the akmods key is not enrolled
-- 📦 RPM Fusion: `akmod-nvidia`, `xorg-x11-drv-nvidia-cuda`, `nvidia-settings`, `nvidia-vaapi-driver`
+- 📦 RPM Fusion: `akmod-nvidia`, `xorg-x11-drv-nvidia-cuda`, `nvidia-settings`, `libva-nvidia-driver`
 - 🔨 Builds the module for the **newest installed kernel** and regenerates its initramfs
 - ⚡ Enables power services: `nvidia-hibernate`, `nvidia-resume`, `nvidia-suspend`
 - 🧪 Optional: full CUDA Toolkit (`nvcc`, cuBLAS, headers) via official NVIDIA repo — RPM Fusion drivers are protected from replacement
