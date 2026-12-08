@@ -432,7 +432,18 @@ install_codecs() {
     gstreamer1-plugin-libav \
     lame \
     lame-libs \
+    openh264 \
     mozilla-openh264
+
+  # Extra proprietary codecs outside ffmpeg/GStreamer:
+  #  - libheif-freeworld     : HEIC/HEIF photos (HEVC-based) in Loupe and thumbnails
+  #  - libdvdcss             : encrypted DVD playback (RPM Fusion tainted)
+  #  - vlc-plugins-freeworld : H.264/HEVC/AAC plugins for Fedora's VLC build
+  step "Installing extra codecs (HEIC, DVD, VLC freeworld plugins)"
+  try install_rpm_apps libheif-freeworld libdvdcss
+  if rpm -q vlc &>/dev/null; then
+    try install_rpm_apps vlc-plugins-freeworld
+  fi
 
   step "Hardware video acceleration (VA-API/VDPAU)"
   # Inspect hardware once and distinguish query failure from absent hardware.
@@ -443,17 +454,33 @@ install_codecs() {
   fi
   if gpu_vendor_present 1002; then
     step "AMD GPU detected — installing mesa freeworld drivers"
-    if rpm -q mesa-va-drivers &>/dev/null && ! rpm -q mesa-va-drivers-freeworld &>/dev/null; then
-      try sudo dnf swap -y mesa-va-drivers mesa-va-drivers-freeworld
+    if ! rpm -q mesa-va-drivers-freeworld &>/dev/null; then
+      if rpm -q mesa-va-drivers &>/dev/null; then
+        try sudo dnf swap -y mesa-va-drivers mesa-va-drivers-freeworld --allowerasing
+      else
+        try install_rpm_apps mesa-va-drivers-freeworld
+      fi
     fi
     if rpm -q mesa-vdpau-drivers &>/dev/null && ! rpm -q mesa-vdpau-drivers-freeworld &>/dev/null; then
-      try sudo dnf swap -y mesa-vdpau-drivers mesa-vdpau-drivers-freeworld
+      try sudo dnf swap -y mesa-vdpau-drivers mesa-vdpau-drivers-freeworld --allowerasing
     fi
   fi
 
+  try install_rpm_apps libva-utils
+
   if gpu_vendor_present 8086; then
-    step "Intel GPU detected — installing intel-media-driver"
-    try sudo dnf install -y --skip-unavailable intel-media-driver libva-intel-driver
+    # Fedora ships libva-intel-media-driver with H.264/HEVC stripped out;
+    # RPM Fusion nonfree's intel-media-driver is the full build and conflicts with it.
+    step "Intel GPU detected — installing full intel-media-driver (RPM Fusion)"
+    if ! rpm -q intel-media-driver &>/dev/null; then
+      if rpm -q libva-intel-media-driver &>/dev/null; then
+        try sudo dnf swap -y libva-intel-media-driver intel-media-driver --allowerasing
+      else
+        try install_rpm_apps intel-media-driver
+      fi
+    fi
+    # Legacy i965 driver for pre-Broadwell iGPUs; harmless on newer chips.
+    try sudo dnf install -y --skip-unavailable libva-intel-driver
   fi
   [[ "$WARN_COUNT" -eq "$warnings_before" ]]
 }
@@ -1212,7 +1239,7 @@ _nvidia_do_install() {
     return 1
   fi
   try sudo systemctl enable nvidia-hibernate nvidia-resume nvidia-suspend
-  try nvidia_dnf install -y nvidia-vaapi-driver libva-utils vdpauinfo
+  try nvidia_dnf install -y libva-nvidia-driver libva-utils vdpauinfo
   ok "NVIDIA packages and module installed for $target_kernel; runtime validation follows after reboot."
   note "The GPU model must be supported by this driver branch; older cards may require a legacy branch."
 
@@ -1671,6 +1698,31 @@ verify_final() {
     ok "Full ffmpeg installed (ffmpeg-free replaced)."
   else
     warning "Full ffmpeg is missing or ffmpeg-free remains installed."
+  fi
+  local codec_pkg codec_missing=0 GPU_DEVICES=""
+  GPU_DEVICES=$(gpu_devices 2>/dev/null) || GPU_DEVICES=""
+  for codec_pkg in gstreamer1-plugins-bad-freeworld gstreamer1-plugins-ugly \
+      gstreamer1-plugin-libav gstreamer1-plugin-openh264 mozilla-openh264 \
+      libheif-freeworld libdvdcss; do
+    if ! rpm -q "$codec_pkg" &>/dev/null; then
+      warning "Missing codec package: $codec_pkg"
+      codec_missing=$((codec_missing + 1))
+    fi
+  done
+  if rpm -q vlc &>/dev/null && ! rpm -q vlc-plugins-freeworld &>/dev/null; then
+    warning "Missing codec package: vlc-plugins-freeworld"
+    codec_missing=$((codec_missing + 1))
+  fi
+  if gpu_vendor_present 8086 && ! rpm -q intel-media-driver &>/dev/null; then
+    warning "Intel GPU without full intel-media-driver (H.264/HEVC hardware decode limited)."
+    codec_missing=$((codec_missing + 1))
+  fi
+  if gpu_vendor_present 1002 && ! rpm -q mesa-va-drivers-freeworld &>/dev/null; then
+    warning "AMD GPU without mesa-va-drivers-freeworld (H.264/HEVC hardware decode disabled)."
+    codec_missing=$((codec_missing + 1))
+  fi
+  if [[ "$codec_missing" -eq 0 ]]; then
+    ok "Codec packages and hardware decode drivers present."
   fi
 
   echo
