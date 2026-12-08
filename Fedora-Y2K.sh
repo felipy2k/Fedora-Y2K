@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.08-r11"
+SCRIPT_VERSION="2026.12.08-r12"
 if [[ "${1:-}" == --version ]]; then
   printf 'Fedora Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -106,7 +106,6 @@ if [[ "$EUID" -eq 0 ]]; then
 fi
 
 FEDORA_VER="$(rpm -E %fedora)"
-
 
 # Numeric PCI IDs avoid language-dependent vendor names and false matches.
 gpu_devices_from_sysfs() {
@@ -255,11 +254,28 @@ nvidia_dnf() {
     --repo=rpmfusion-nonfree --repo=rpmfusion-nonfree-updates "$@"
 }
 
+# Validate against the files the release package actually ships instead of
+# hard-coded names: repo file locations and GPG key names (per-release symlink
+# vs. dated key) change between Fedora/RPM Fusion releases.
 rpmfusion_config_present() {
-  local kind="$1"
-  [[ -s "/etc/yum.repos.d/rpmfusion-${kind}.repo" &&
-     -s "/etc/yum.repos.d/rpmfusion-${kind}-updates.repo" &&
-     -s "/etc/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-${kind}-fedora-${FEDORA_VER}" ]]
+  local kind="$1" file have_main=0 have_updates=0 have_key=0
+  local -a files
+  mapfile -t files < <(rpm -ql "rpmfusion-${kind}-release" 2>/dev/null) || return 1
+  for file in "${files[@]}"; do
+    case "$file" in
+      *.repo)
+        [[ -s "$file" ]] || continue
+        grep -qx "\[rpmfusion-${kind}\]" "$file" && have_main=1
+        grep -qx "\[rpmfusion-${kind}-updates\]" "$file" && have_updates=1 ;;
+      */RPM-GPG-KEY-rpmfusion-"${kind}"*)
+        [[ -s "$file" ]] && have_key=1 ;;
+    esac
+  done
+  if (( have_main && have_updates && have_key )); then
+    return 0
+  fi
+  note "rpmfusion-${kind}-release check: main=$have_main updates=$have_updates key=$have_key"
+  return 1
 }
 
 ensure_rpmfusion() {
@@ -382,7 +398,9 @@ update_system() {
   # Keep three kernels in total, preserving fallback boot options.
   # Uses config-manager setopt (DNF5) so it works whether or not the line
   # already exists in dnf.conf — the old `sed` no-op'd when the line was absent.
-  try sudo dnf config-manager setopt installonly_limit=3
+  # Download more packages at once (DNF5 default: 3) — large speedup on the
+  # first full run, which pulls several GB.
+  try sudo dnf config-manager setopt installonly_limit=3 max_parallel_downloads=10
   if ! sudo dnf upgrade --refresh -y; then
     warning "System update failed. Resolve the DNF error before installing additional packages."
     return 1
@@ -414,7 +432,9 @@ install_codecs() {
   if rpm -q ffmpeg-free &>/dev/null; then
     try sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing
   else
-    try install_rpm_apps ffmpeg
+    # Workstation ships libavcodec-free & co. without ffmpeg-free; the full
+    # ffmpeg-libs conflicts with them, so erasing must be allowed here too.
+    try install_rpm_apps --allowerasing -- ffmpeg
   fi
 
   # Use explicit codec packages instead of depending on a release-specific group.
@@ -440,10 +460,9 @@ install_codecs() {
   #  - libdvdcss             : encrypted DVD playback (RPM Fusion tainted)
   #  - vlc-plugins-freeworld : H.264/HEVC/AAC plugins for Fedora's VLC build
   step "Installing extra codecs (HEIC, DVD, VLC freeworld plugins)"
-  try install_rpm_apps libheif-freeworld libdvdcss
-  if rpm -q vlc &>/dev/null; then
-    try install_rpm_apps vlc-plugins-freeworld
-  fi
+  # VLC is always in RPM_APP_PACKAGES; codecs run before that batch, so do not
+  # gate its plugins on VLC already being installed.
+  try install_rpm_apps libheif-freeworld libdvdcss vlc-plugins-freeworld
 
   step "Hardware video acceleration (VA-API/VDPAU)"
   # Inspect hardware once and distinguish query failure from absent hardware.
@@ -577,7 +596,6 @@ FLATPAK_IDS=(
     hu.irl.cameractrls                      # Camera controls
     net.fasterland.converseen               # Batch image converter
     io.moonfin.moonfin                      # Moonfin (Jellyfin/Emby client)
-
     net.krafting.Playlifin                  # Jellyfin music client
 
     # Productivity / Creativity
@@ -1362,7 +1380,6 @@ install_gnome_extensions() {
     export PATH="$HOME/.local/bin:$PATH"
   fi
 
-
   if command -v gext &>/dev/null; then
     local extension_failures=0
     for ext in "${EXTENSIONS[@]}"; do
@@ -1464,6 +1481,7 @@ remove_bloat() {
     warning "Keeping Cheese: Snapshot is not installed."
   fi
 
+  step "Removing Piper (replaced by OpenLogi)"
   if rpm_app_installed openlogi; then
     try remove_installed_rpms piper
   else
@@ -1676,7 +1694,7 @@ verify_final() {
   echo -e "${BOLD}── Packages that should have been REMOVED ──${NC}"
   if installed_names=$(rpm -qa --qf '%{NAME}\n'); then
     REMOVED_CHECK=$(grep -E \
-      '^(libreoffice.*|showtime|decibels|totem.*|gnome-music|rhythmbox|gnome-tour|gnome-weather|gnome-maps|yelp|dconf-editor|htop|piper|gnome-terminal|gnome-extensions-app|mediawriter|cheese)$' \
+      '^(libreoffice.*|showtime|decibels|totem|totem-video-thumbnailer|gnome-music|rhythmbox|gnome-tour|gnome-weather|gnome-maps|yelp|dconf-editor|htop|piper|gnome-terminal|gnome-extensions-app|mediawriter|cheese)$' \
       <<< "$installed_names" || true)
     if [[ -z "$REMOVED_CHECK" ]]; then
       ok "No unwanted packages found."
