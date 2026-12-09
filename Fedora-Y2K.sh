@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.09-r13"
+SCRIPT_VERSION="2026.12.09-r14"
 if [[ "${1:-}" == --version ]]; then
   printf 'Fedora Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -392,19 +392,79 @@ EOF
 # ─────────────────────────────────────────────
 # SYSTEM UPDATE
 # ─────────────────────────────────────────────
+# Installed packages that block an upgrade at the RPM stage, e.g.
+#   "libreoffice-core = 1:26.8... is needed by (installed) libreoffice-help-pt-BR-1:26.8....noarch"
+# Prints one package NAME per line (NEVRA stripped), deduplicated.
+upgrade_blockers() {
+  grep -oE '\((installed|instalado)\) [^[:space:]]+' "$1" |
+    awk '{print $2}' |
+    sed -E 's/-([0-9]+:)?[^-]+-[^-]+$//' |
+    sort -u
+}
+
+# Only translation/help subpackages are removed automatically; they carry no
+# functionality and are reinstalled afterwards when a matching build exists.
+is_language_pack() {
+  [[ "$1" == *-langpack* || "$1" == *-help-* || "$1" == *-l10n* || "$1" == *-i18n* ]]
+}
+
 update_system() {
   info "[SYSTEM] Updating system"
   # Keep three kernels in total, preserving fallback boot options.
-  # Uses config-manager setopt (DNF5) so it works whether or not the line
-  # already exists in dnf.conf — the old `sed` no-op'd when the line was absent.
   # Download more packages at once (DNF5 default: 3) — large speedup on the
   # first full run, which pulls several GB.
   try sudo dnf config-manager setopt installonly_limit=3 max_parallel_downloads=10
-  if ! sudo dnf upgrade --refresh -y; then
-    warning "System update failed. Resolve the DNF error before installing additional packages."
-    return 1
-  fi
-  ok "System update completed."
+
+  local out attempt blocker rc
+  local -a langpacks=() others=() removed=()
+  out=$(mktemp) || return 1
+  for attempt in 1 2 3; do
+    # English messages so blockers can be parsed; output still shown live.
+    sudo env LC_ALL=C dnf upgrade --refresh -y 2>&1 | tee "$out"
+    rc=${PIPESTATUS[0]}
+    case "$rc" in
+      0)
+        rm -f -- "$out"
+        ok "System update completed${removed[*]:+ (after removing blocking language packs)}."
+        if [[ "${#removed[@]}" -gt 0 ]]; then
+          step "Reinstalling removed language packs where a matching build exists"
+          try sudo dnf install -y --skip-unavailable "${removed[@]}"
+        fi
+        return 0 ;;
+      130) rm -f -- "$out"; handle_signal INT 130 ;;
+      143) rm -f -- "$out"; handle_signal TERM 143 ;;
+    esac
+    [[ "$attempt" -lt 3 ]] || break
+
+    langpacks=() others=()
+    while IFS= read -r blocker; do
+      [[ -n "$blocker" ]] || continue
+      if is_language_pack "$blocker"; then langpacks+=("$blocker"); else others+=("$blocker"); fi
+    done < <(upgrade_blockers "$out")
+
+    if [[ "${#others[@]}" -gt 0 ]]; then
+      warning "Upgrade blocked by non-language packages: ${others[*]}"
+      note "These are not removed automatically. Check the DNF error above."
+      break
+    fi
+    if [[ "${#langpacks[@]}" -gt 0 ]]; then
+      # A mirror caught mid-sync updates a package before its exact-version
+      # language pack; removing the pack lets the rest of the system update.
+      note "Removing language packs that block the upgrade: ${langpacks[*]}"
+      if ! sudo dnf remove -y "${langpacks[@]}"; then
+        warning "Could not remove the blocking language packs."
+        break
+      fi
+      removed+=("${langpacks[@]}")
+    else
+      note "Update failed; refreshing metadata and retrying."
+    fi
+    try sudo dnf clean metadata
+  done
+  rm -f -- "$out"
+  warning "System update failed. Resolve the DNF error before installing additional packages."
+  [[ "${#removed[@]}" -eq 0 ]] || note "Removed language packs (reinstall later): ${removed[*]}"
+  return 1
 }
 
 # Apply the chosen DNF solver preference after installation.
