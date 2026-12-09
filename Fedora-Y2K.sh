@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.08-r12"
+SCRIPT_VERSION="2026.12.09-r13"
 if [[ "${1:-}" == --version ]]; then
   printf 'Fedora Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -254,27 +254,22 @@ nvidia_dnf() {
     --repo=rpmfusion-nonfree --repo=rpmfusion-nonfree-updates "$@"
 }
 
-# Validate against the files the release package actually ships instead of
-# hard-coded names: repo file locations and GPG key names (per-release symlink
-# vs. dated key) change between Fedora/RPM Fusion releases.
+# The real requirement is that DNF sees the base and updates repositories.
+# Ask DNF directly (no metadata download) instead of guessing file names:
+# repo file paths and GPG key names change between Fedora/RPM Fusion releases.
 rpmfusion_config_present() {
-  local kind="$1" file have_main=0 have_updates=0 have_key=0
-  local -a files
-  mapfile -t files < <(rpm -ql "rpmfusion-${kind}-release" 2>/dev/null) || return 1
-  for file in "${files[@]}"; do
-    case "$file" in
-      *.repo)
-        [[ -s "$file" ]] || continue
-        grep -qx "\[rpmfusion-${kind}\]" "$file" && have_main=1
-        grep -qx "\[rpmfusion-${kind}-updates\]" "$file" && have_updates=1 ;;
-      */RPM-GPG-KEY-rpmfusion-"${kind}"*)
-        [[ -s "$file" ]] && have_key=1 ;;
-    esac
-  done
-  if (( have_main && have_updates && have_key )); then
+  local kind="$1" ids
+  ids=$(LC_ALL=C dnf repo list --all 2>/dev/null | awk 'NR > 1 {print $1}') || ids=""
+  if grep -qx "rpmfusion-${kind}" <<< "$ids" &&
+     grep -qx "rpmfusion-${kind}-updates" <<< "$ids"; then
     return 0
   fi
-  note "rpmfusion-${kind}-release check: main=$have_main updates=$have_updates key=$have_key"
+  # Diagnostics for the log: what the package ships and what DNF reports.
+  note "DNF does not list rpmfusion-${kind} and rpmfusion-${kind}-updates."
+  note "Files shipped by rpmfusion-${kind}-release:"
+  rpm -ql "rpmfusion-${kind}-release" 2>&1 | sed 's/^/      /'
+  note "RPM Fusion repositories known to DNF:"
+  grep -i rpmfusion <<< "$ids" | sed 's/^/      /' || echo "      (none)"
   return 1
 }
 
@@ -315,7 +310,11 @@ ensure_rpmfusion() {
     fi
     rm -f "$temp_file"
     installed=$(rpm -q --qf '%{VERSION}' "$package" 2>/dev/null) || installed=""
-    if [[ "$installed" != "$FEDORA_VER" ]] || ! rpmfusion_config_present "$kind"; then
+    if [[ "$installed" != "$FEDORA_VER" ]]; then
+      warning "$package version is '${installed:-none}', expected '$FEDORA_VER'."
+      return 1
+    fi
+    if ! rpmfusion_config_present "$kind"; then
       warning "$package installation did not produce the expected repository configuration."
       return 1
     fi
