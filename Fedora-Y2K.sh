@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.09-r14"
+SCRIPT_VERSION="2026.12.09-r15"
 if [[ "${1:-}" == --version ]]; then
   printf 'Fedora Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -979,7 +979,6 @@ install_ventoy() {
     return 0
   fi
   if sudo dnf copr enable -y karlisk/ventoy && install_rpm_apps ventoy; then
-    ok "Ventoy installation confirmed."
     return 0
   fi
   warning "Ventoy NOT installed (the COPR may not have a build for Fedora $FEDORA_VER yet)."
@@ -1082,22 +1081,35 @@ install_rpms() {
   [[ "$WARN_COUNT" -eq "$warnings_before" ]]
 }
 
+nordvpn_repo_present() {
+  LC_ALL=C dnf repo list --all 2>/dev/null | awk 'NR > 1 {print $1}' | grep -qx nordvpn
+}
+
 install_nordvpn() {
   step "NordVPN"
   local nord_installer warnings_before=$WARN_COUNT
-  if ! rpm_app_installed nordvpn; then
-    nord_installer=$(mktemp) || { warning "Cannot prepare NordVPN download."; return 1; }
-    if ! curl --proto '=https' --proto-redir '=https' -fL --retry 2 \
-        --connect-timeout 15 --max-time 180 \
-        https://downloads.nordcdn.com/apps/linux/install.sh -o "$nord_installer" ||
-       [[ ! -s "$nord_installer" ]] || ! sh "$nord_installer" -p nordvpn-gui; then
+  if ! rpm_app_installed nordvpn || ! rpm_app_installed nordvpn-gui; then
+    # The official installer is used only to configure NordVPN's repository and
+    # key: its own `dnf install` asks [y/N] and aborts when run unattended.
+    # Packages are then installed here with -y and verified.
+    if ! nordvpn_repo_present; then
+      nord_installer=$(mktemp) || { warning "Cannot prepare NordVPN download."; return 1; }
+      if ! curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 \
+          --connect-timeout 15 --max-time 180 \
+          https://downloads.nordcdn.com/apps/linux/install.sh -o "$nord_installer" ||
+         [[ ! -s "$nord_installer" ]]; then
+        rm -f -- "$nord_installer"
+        warning "NordVPN installer download failed. See $LOG_FILE"
+        return 1
+      fi
+      sh "$nord_installer" -p nordvpn-gui < /dev/null || true
       rm -f -- "$nord_installer"
-      warning "NordVPN installer failed. See $LOG_FILE"
-      return 1
+      if ! nordvpn_repo_present; then
+        warning "NordVPN repository could not be configured. See $LOG_FILE"
+        return 1
+      fi
     fi
-    rm -f -- "$nord_installer"
-  elif ! rpm_app_installed nordvpn-gui; then
-    install_rpm_apps nordvpn-gui || return 1
+    install_rpm_apps nordvpn nordvpn-gui || return 1
   fi
   if ! rpm_app_installed nordvpn || ! rpm_app_installed nordvpn-gui; then
     warning "NordVPN CLI and GUI packages could not both be confirmed."
