@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.10-r17"
+SCRIPT_VERSION="2026.12.11-r18"
 if [[ "${1:-}" == --version ]]; then
   printf 'Fedora Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -1189,6 +1189,33 @@ download_resumable() {  # <out> <url>...
   return 1
 }
 
+# The official softmaker.repo enables repo_gpgcheck: the first DNF call on it
+# asks (on the keyboard) to import SoftMaker's key. Import every gpgkey= URL
+# from the installed .repo file explicitly, so no DNF call can stop and wait.
+import_softmaker_keys() {
+  local repo=/etc/yum.repos.d/softmaker.repo key_url work n=0
+  work=$(mktemp -d) || return 1
+  while IFS= read -r key_url; do
+    [[ "$key_url" == https://* ]] || continue
+    n=$((n + 1))
+    if curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+         --connect-timeout 15 --max-time 60 "$key_url" -o "$work/key$n.asc" &&
+       grep -q 'BEGIN PGP PUBLIC KEY BLOCK' "$work/key$n.asc"; then
+      if command -v gpg &>/dev/null; then
+        note "SoftMaker key from $key_url:"
+        gpg --show-keys --with-fingerprint "$work/key$n.asc" 2>/dev/null | sed 's/^/      /'
+      fi
+      sudo rpm --import "$work/key$n.asc" || { rm -rf -- "$work"; return 1; }
+    else
+      warning "Could not fetch SoftMaker signing key: $key_url"
+      rm -rf -- "$work"
+      return 1
+    fi
+  done < <(sed -nE 's/^[[:space:]]*gpgkey[[:space:]]*=[[:space:]]*//p' "$repo" | tr -s ', ' '\n')
+  rm -rf -- "$work"
+  (( n > 0 ))
+}
+
 install_freeoffice() {
   info "[FREEOFFICE] Installing FreeOffice 2024"
   if rpm_app_installed "$FREEOFFICE_PKG"; then
@@ -1207,10 +1234,17 @@ install_freeoffice() {
     warning "Could not configure the SoftMaker repository. LibreOffice will be kept."
     return 1
   fi
+  if ! import_softmaker_keys; then
+    warning "Could not import SoftMaker's signing key. LibreOffice will be kept."
+    return 1
+  fi
 
   # Newest build as published in the repository; pinned build as fallback.
-  local repo_url base cache file identity installed=0
-  repo_url=$(dnf download --url "$FREEOFFICE_PKG" 2>/dev/null |
+  # -y, no stdin and a time limit: this query can never wait for the keyboard.
+  local repo_id repo_url base cache file identity installed=0
+  repo_id=$(sed -nE 's/^\[([^]]+)\].*/\1/p' /etc/yum.repos.d/softmaker.repo | head -n 1)
+  repo_url=$(timeout 180 sudo dnf -y --repo="${repo_id:-softmaker}" \
+               download --url "$FREEOFFICE_PKG" < /dev/null |
              grep -Eo 'https://[^[:space:]]+\.rpm' | head -n 1)
   base=${repo_url##*/}
   [[ "$base" == "${FREEOFFICE_PKG}-"*.x86_64.rpm ]] || base="${FREEOFFICE_PKG}-1238.x86_64.rpm"
@@ -1223,11 +1257,11 @@ install_freeoffice() {
        ${repo_url:+"$repo_url"} &&
      identity=$(rpm -qp --qf '%{NAME} %{ARCH}' "$file" 2>/dev/null) &&
      [[ "$identity" == "$FREEOFFICE_PKG x86_64" ]]; then
-    sudo dnf install -y "$file" && rpm_app_installed "$FREEOFFICE_PKG" && installed=1
+    sudo dnf install -y "$file" < /dev/null && rpm_app_installed "$FREEOFFICE_PKG" && installed=1
   else
     warning "FreeOffice download did not complete; trying DNF with stall tolerance."
     # Last resort: let DNF wait out stalls instead of aborting after 30 s.
-    sudo dnf install -y --setopt=minrate=1 --setopt=timeout=300 "$FREEOFFICE_PKG" &&
+    sudo dnf install -y --setopt=minrate=1 --setopt=timeout=300 "$FREEOFFICE_PKG" < /dev/null &&
       rpm_app_installed "$FREEOFFICE_PKG" && installed=1
   fi
 
