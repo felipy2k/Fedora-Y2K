@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.09-r15"
+SCRIPT_VERSION="2026.12.10-r16"
 if [[ "${1:-}" == --version ]]; then
   printf 'Fedora Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -1130,63 +1130,23 @@ install_nordvpn() {
 # FREEOFFICE
 # Replaces LibreOffice (removed afterwards)
 # ─────────────────────────────────────────────
-install_freeoffice() {
-  info "[FREEOFFICE] Installing FreeOffice 2024"
-  if rpm_app_installed softmaker-freeoffice-2024; then
-    ok "FreeOffice already installed."
-    return 0
-  fi
-  if [[ "$(uname -m)" != x86_64 ]]; then
-    warning "FreeOffice requires x86_64. LibreOffice will be kept."
-    return 1
-  fi
+# Official Fedora method (freeoffice.com/en/support/installation/linux):
+# SoftMaker's .repo file + `dnf install`. DNF handles retries, resume, the
+# GPG key import (-y) and always picks the newest build, so nothing is pinned.
+FREEOFFICE_PKG=softmaker-freeoffice-2024
 
-  # Official published build; the repository supplies subsequent updates.
-  local build=1238 work rpm_file url identity rc downloaded=0
-  work=$(mktemp -d) || { warning "Cannot prepare FreeOffice download."; return 1; }
-  rpm_file="$work/softmaker-freeoffice-2024-${build}.x86_64.rpm"
-  for url in \
-      "https://www.softmaker.net/down/softmaker-freeoffice-2024-${build}.x86_64.rpm" \
-      "https://shop.softmaker.com/repo/rpm/x86_64/RPMS/softmaker-freeoffice-2024-${build}.x86_64.rpm"; do
-    note "Downloading FreeOffice: $url"
-    # Resume a partial transfer at the second official origin. Bound stalls,
-    # not the entire package-manager transaction (which must not be killed).
-    if curl --proto '=https' --proto-redir '=https' -fL \
-        --connect-timeout 15 --max-time 1800 --speed-limit 1024 --speed-time 60 \
-        --continue-at - -o "$rpm_file" "$url"; then
-      if identity=$(rpm -qp --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH}' "$rpm_file") &&
-          [[ "$identity" == "softmaker-freeoffice-2024 2024 $build x86_64" ]]; then
-        downloaded=1
-        break
-      fi
-      warning "FreeOffice download is not the expected RPM; trying the other official origin."
-      rm -f -- "$rpm_file"
-    else
-      rc=$?
-      case "$rc" in
-        130) handle_signal INT 130 ;;
-        143) handle_signal TERM 143 ;;
-        23) warning "Cannot write FreeOffice download. Check disk space and permissions."; break ;;
-        33) rm -f -- "$rpm_file" ;;
-      esac
-      warning "FreeOffice download failed (curl $rc); trying the other official origin if available."
-    fi
-  done
-  if (( ! downloaded )); then
-    rm -rf -- "$work"
-    warning "FreeOffice download failed. LibreOffice will be kept."
-    return 1
-  fi
-
-  # Keep official updates and enforce signatures for the local RPM as well.
-  if ! curl --proto '=https' --proto-redir '=https' -fL --retry 2 \
-      --connect-timeout 15 --max-time 120 \
-      https://shop.softmaker.com/repo/rpm/softmaker-repo.asc -o "$work/key.asc"; then
-    rm -rf -- "$work"
-    warning "Cannot obtain the FreeOffice signing key. LibreOffice will be kept."
-    return 1
-  fi
-  cat > "$work/softmaker.repo" <<'REPO'
+setup_softmaker_repo() {
+  local work
+  work=$(mktemp -d) || return 1
+  if curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
+       --connect-timeout 15 --max-time 120 \
+       https://shop.softmaker.com/repo/softmaker.repo -o "$work/softmaker.repo" &&
+     grep -q '^\[' "$work/softmaker.repo" &&
+     grep -q 'shop\.softmaker\.com' "$work/softmaker.repo"; then
+    note "Using SoftMaker's official repository definition."
+  else
+    note "Official .repo file unavailable; writing an equivalent definition."
+    cat > "$work/softmaker.repo" <<'REPO'
 [softmaker]
 name=SoftMaker Software GmbH
 baseurl=https://shop.softmaker.com/repo/rpm
@@ -1194,17 +1154,46 @@ enabled=1
 gpgcheck=1
 gpgkey=https://shop.softmaker.com/repo/rpm/softmaker-repo.asc
 REPO
-  if ensure_sudo && sudo rpm --import "$work/key.asc" &&
-      rpmkeys --checksig "$rpm_file" &&
-      sudo install -m 644 "$work/softmaker.repo" /etc/yum.repos.d/softmaker.repo &&
-      sudo dnf --repo=fedora --repo=updates --setopt=localpkg_gpgcheck=1 \
-        install -y "$rpm_file" && rpm_app_installed softmaker-freeoffice-2024; then
-    rm -rf -- "$work"
-    ok "FreeOffice installation confirmed."
+  fi
+  sudo install -m 644 "$work/softmaker.repo" /etc/yum.repos.d/softmaker.repo
+  local rc=$?
+  rm -rf -- "$work"
+  return "$rc"
+}
+
+install_freeoffice() {
+  info "[FREEOFFICE] Installing FreeOffice 2024"
+  if rpm_app_installed "$FREEOFFICE_PKG"; then
+    ok "FreeOffice already installed."
+    try remove_installed_rpms 'libreoffice*'
     return 0
   fi
-  warning "FreeOffice installation failed or its package is missing. LibreOffice will be kept."
-  note "Downloaded files retained for diagnosis: $work"
+  if [[ "$(uname -m)" != x86_64 ]]; then
+    warning "FreeOffice requires x86_64. LibreOffice will be kept."
+    return 1
+  fi
+  ensure_sudo || return 1
+
+  if ! setup_softmaker_repo; then
+    warning "Could not configure the SoftMaker repository. LibreOffice will be kept."
+    return 1
+  fi
+
+  # The package is ~160 MB from a single, sometimes slow server: allow one
+  # retry with fresh metadata before giving up.
+  local attempt
+  for attempt in 1 2; do
+    if sudo dnf install -y --refresh "$FREEOFFICE_PKG" && rpm_app_installed "$FREEOFFICE_PKG"; then
+      ok "FreeOffice installation confirmed."
+      # Replace LibreOffice right away, so option [4] alone completes the swap.
+      step "Removing LibreOffice (replaced by FreeOffice)"
+      try remove_installed_rpms 'libreoffice*'
+      return 0
+    fi
+    [[ "$attempt" -eq 1 ]] && note "FreeOffice install failed; retrying once."
+  done
+  warning "FreeOffice installation failed. LibreOffice will be kept. See $LOG_FILE"
+  note "Retry later with option [4]; LibreOffice is removed only once FreeOffice is installed."
   return 1
 }
 
