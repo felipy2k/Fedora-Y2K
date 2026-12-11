@@ -36,7 +36,7 @@ The NVIDIA driver (`akmod-nvidia`) is a kernel module that requires signing to w
 | 🖥️ GNOME apps + Utilities | ~300 MB | |
 | 🖼️ Papirus icon theme | ~195 MB | Large — hundreds of icon variants |
 | 📝 FreeOffice 2024 | ~700 MB | |
-| 🤖 Third-party apps (ChatGPT, balenaEtcher, Ventoy, PXPlay, OpenLogi) | ~800 MB | Electron apps are the bulk of it |
+| 🤖 Third-party apps (ChatGPT, balenaEtcher, Ventoy, LACT, PXPlay, OpenLogi) | ~850 MB | Electron apps are the bulk of it |
 | 🎮 Steam (RPM package) | ~2 MB | Tiny package — bootstraps on first launch |
 | 🎮 Steam runtime (downloaded on first launch) | ~1.5 GB | Downloaded by Steam itself, not by the script |
 | 📱 Flatpaks (27 apps + GNOME/KDE runtimes) | ~3.7 GB | Largest single component |
@@ -73,7 +73,7 @@ bash Fedora-Y2K.sh
 ```
 ╔═══════════════════════════════════════════════════════════════╗
 ║          Fedora - Custom Post-Install Setup                   ║
-║          Revision: 2026.12.11-r18 | User: <you>               ║
+║          Revision: 2026.12.11-r20 | User: <you>               ║
 ╠═══════════════════════════════════════════════════════════════╣
 ║  [1] Run EVERYTHING (recommended)                             ║
 ║  [2] Update system only                                       ║
@@ -109,6 +109,7 @@ Run `bash Fedora-Y2K.sh --version` to print the revision.
 | 🔓 | fedora-cisco-openh264 (H.264 for Firefox/WebRTC) |
 | 📝 | SoftMaker (FreeOffice updates, signed) |
 | 💿 | COPR `karlisk/ventoy` |
+| 🎛️ | COPR `ilyaz/LACT` (LACT's own developer) |
 | 🛡️ | NordVPN (added by its official installer) |
 
 ---
@@ -160,6 +161,7 @@ Run `bash Fedora-Y2K.sh --version` to print the revision.
 | **OpenLogi** | GitHub release v0.8.1, SHA-256 pinned | Manual |
 | **balenaEtcher** | Latest official GitHub RPM | Manual (re-run `[4]`) |
 | **Ventoy** | COPR `karlisk/ventoy` | `dnf upgrade` |
+| **LACT** | Developer's COPR `ilyaz/LACT` (fallback: official GitHub Fedora RPM) + `lactd` daemon enabled (GPU clocks, fans, power limit, undervolt; replaces a Flathub copy if present) | `dnf upgrade` |
 | **PXPlay** | Latest official AppImage → `~/Applications` + menu launcher | Manual (license key required) |
 | **NordVPN** | Official installer — CLI + GUI | `dnf upgrade` |
 | **FreeOffice 2024** | SoftMaker repo + resumable download (survives SoftMaker's slow/stalling servers; re-running continues it); LibreOffice removed right after | `dnf upgrade` |
@@ -279,6 +281,7 @@ The RPM Fusion driver already includes the CUDA runtime for apps (Blender, OBS, 
 <summary>🤖 Third-party sources</summary>
 
 - **Ventoy**: community COPR. If it has no build for your Fedora version yet, the step fails with a warning and everything else continues.
+- **LACT**: RPM from the developer's own COPR, because its root daemon (`lactd`) cannot run as a Flatpak. A Flathub copy is uninstalled and its leftover `lactd.service` removed so it does not override the RPM's.
 - **balenaEtcher / PXPlay**: the newest stable GitHub release is resolved at run time; the SHA-256 published by GitHub is verified when available. PXPlay needs a paid license key on first launch.
 - Every downloaded RPM is checked for the expected package name and architecture before installation.
 </details>
