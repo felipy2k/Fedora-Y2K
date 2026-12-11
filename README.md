@@ -73,7 +73,7 @@ bash Fedora-Y2K.sh
 ```
 ╔═══════════════════════════════════════════════════════════════╗
 ║          Fedora - Custom Post-Install Setup                   ║
-║          Revision: 2026.12.10-r17 | User: <you>               ║
+║          Revision: 2026.12.11-r18 | User: <you>               ║
 ╠═══════════════════════════════════════════════════════════════╣
 ║  [1] Run EVERYTHING (recommended)                             ║
 ║  [2] Update system only                                       ║
