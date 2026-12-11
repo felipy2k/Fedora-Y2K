@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.10-r16"
+SCRIPT_VERSION="2026.12.10-r17"
 if [[ "${1:-}" == --version ]]; then
   printf 'Fedora Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -1161,6 +1161,34 @@ REPO
   return "$rc"
 }
 
+# SoftMaker's servers are slow and stall for minutes (seen: 30-40 KB/s, then
+# <1 KB/s). DNF aborts a stalled download after 30 s and restarts it from zero,
+# so the RPM is fetched here with resume: each stall only costs a retry, and the
+# partial file is kept in ~/.cache, so re-running the script continues it.
+download_resumable() {  # <out> <url>...
+  local out="$1" url attempt rc
+  shift
+  for attempt in $(seq 1 30); do
+    for url in "$@"; do
+      note "FreeOffice download (attempt $attempt): $url"
+      curl --proto '=https' --proto-redir '=https' -fL -C - \
+          --connect-timeout 20 --speed-limit 1 --speed-time 120 \
+          -o "$out" "$url"
+      rc=$?
+      case "$rc" in
+        0) return 0 ;;
+        130) handle_signal INT 130 ;;
+        143) handle_signal TERM 143 ;;
+        23) warning "Cannot write $out. Check disk space."; return 1 ;;
+        22) rpm -qp "$out" &>/dev/null && return 0 ;;  # 416: file already complete
+        33) rm -f -- "$out" ;;                          # server refuses resume
+      esac
+    done
+    sleep 5
+  done
+  return 1
+}
+
 install_freeoffice() {
   info "[FREEOFFICE] Installing FreeOffice 2024"
   if rpm_app_installed "$FREEOFFICE_PKG"; then
@@ -1174,26 +1202,44 @@ install_freeoffice() {
   fi
   ensure_sudo || return 1
 
+  # Repository first: it supplies future updates through `dnf upgrade`.
   if ! setup_softmaker_repo; then
     warning "Could not configure the SoftMaker repository. LibreOffice will be kept."
     return 1
   fi
 
-  # The package is ~160 MB from a single, sometimes slow server: allow one
-  # retry with fresh metadata before giving up.
-  local attempt
-  for attempt in 1 2; do
-    if sudo dnf install -y --refresh "$FREEOFFICE_PKG" && rpm_app_installed "$FREEOFFICE_PKG"; then
-      ok "FreeOffice installation confirmed."
-      # Replace LibreOffice right away, so option [4] alone completes the swap.
-      step "Removing LibreOffice (replaced by FreeOffice)"
-      try remove_installed_rpms 'libreoffice*'
-      return 0
-    fi
-    [[ "$attempt" -eq 1 ]] && note "FreeOffice install failed; retrying once."
-  done
+  # Newest build as published in the repository; pinned build as fallback.
+  local repo_url base cache file identity installed=0
+  repo_url=$(dnf download --url "$FREEOFFICE_PKG" 2>/dev/null |
+             grep -Eo 'https://[^[:space:]]+\.rpm' | head -n 1)
+  base=${repo_url##*/}
+  [[ "$base" == "${FREEOFFICE_PKG}-"*.x86_64.rpm ]] || base="${FREEOFFICE_PKG}-1238.x86_64.rpm"
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/fedora-y2k"
+  mkdir -p -- "$cache" || { warning "Cannot create $cache."; return 1; }
+  file="$cache/$base"
+
+  if download_resumable "$file" \
+       "https://www.softmaker.net/down/$base" \
+       ${repo_url:+"$repo_url"} &&
+     identity=$(rpm -qp --qf '%{NAME} %{ARCH}' "$file" 2>/dev/null) &&
+     [[ "$identity" == "$FREEOFFICE_PKG x86_64" ]]; then
+    sudo dnf install -y "$file" && rpm_app_installed "$FREEOFFICE_PKG" && installed=1
+  else
+    warning "FreeOffice download did not complete; trying DNF with stall tolerance."
+    # Last resort: let DNF wait out stalls instead of aborting after 30 s.
+    sudo dnf install -y --setopt=minrate=1 --setopt=timeout=300 "$FREEOFFICE_PKG" &&
+      rpm_app_installed "$FREEOFFICE_PKG" && installed=1
+  fi
+
+  if (( installed )); then
+    rm -f -- "$file"
+    ok "FreeOffice installation confirmed."
+    step "Removing LibreOffice (replaced by FreeOffice)"
+    try remove_installed_rpms 'libreoffice*'
+    return 0
+  fi
   warning "FreeOffice installation failed. LibreOffice will be kept. See $LOG_FILE"
-  note "Retry later with option [4]; LibreOffice is removed only once FreeOffice is installed."
+  note "Partial download kept at $file — re-run option [4] to continue it."
   return 1
 }
 
