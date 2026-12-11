@@ -73,7 +73,7 @@ bash Fedora-Y2K.sh
 ```
 ╔═══════════════════════════════════════════════════════════════╗
 ║          Fedora - Custom Post-Install Setup                   ║
-║          Revision: 2026.12.09-r14 | User: <you>               ║
+║          Revision: 2026.12.10-r16 | User: <you>               ║
 ╠═══════════════════════════════════════════════════════════════╣
 ║  [1] Run EVERYTHING (recommended)                             ║
 ║  [2] Update system only                                       ║
@@ -162,7 +162,7 @@ Run `bash Fedora-Y2K.sh --version` to print the revision.
 | **Ventoy** | COPR `karlisk/ventoy` | `dnf upgrade` |
 | **PXPlay** | Latest official AppImage → `~/Applications` + menu launcher | Manual (license key required) |
 | **NordVPN** | Official installer — CLI + GUI | `dnf upgrade` |
-| **FreeOffice 2024** | Official signed RPM + SoftMaker repo | `dnf upgrade` |
+| **FreeOffice 2024** | SoftMaker's official repository (`dnf install`); LibreOffice removed right after | `dnf upgrade` |
 
 ---
 
