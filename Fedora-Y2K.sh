@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-SCRIPT_VERSION="2026.12.11-r18"
+SCRIPT_VERSION="2026.12.11-r20"
 if [[ "${1:-}" == --version ]]; then
   printf 'Fedora Y2K %s\n' "$SCRIPT_VERSION"
   exit 0
@@ -693,7 +693,7 @@ EXTENSIONS_INSTALL_ONLY=(
 
 # Third-party RPMs installed outside the main DNF transaction.
 THIRD_PARTY_RPMS=(
-  chatgpt openlogi balena-etcher ventoy
+  chatgpt openlogi balena-etcher ventoy lact
   nordvpn nordvpn-gui softmaker-freeoffice-2024
 )
 PXPLAY_APPIMAGE="$HOME/Applications/PXPlay.AppImage"
@@ -985,6 +985,74 @@ install_ventoy() {
   return 1
 }
 
+# LACT (GPU control: clocks, fans, power limits, undervolt) needs a root
+# daemon. Flatpak cannot run services, so the RPM from the developer's own
+# COPR (ilyaz = Ilya Zlobintsev) is used. A Flathub copy leaves its own
+# lactd.service in /etc that points into the Flatpak and overrides the RPM's
+# unit, so it is migrated: unit removed, Flatpak uninstalled.
+LACT_FLATPAK=io.github.ilya_zlobintsev.LACT
+
+install_lact_github() {
+  local ver asset url sha work identity
+  for ver in "$FEDORA_VER" $((FEDORA_VER - 1)) $((FEDORA_VER - 2)); do
+    asset=$(github_release_asset ilya-zlobintsev/LACT \
+      "lact-[0-9][0-9.]*-[0-9]+\.x86_64\.fedora-${ver}\.rpm") || continue
+    read -r url sha <<< "$asset"
+    [[ -n "$url" ]] || continue
+    [[ "$ver" == "$FEDORA_VER" ]] || note "No Fedora $FEDORA_VER build yet; using the Fedora $ver RPM."
+    work=$(mktemp -d) || return 1
+    if download_release_asset "$url" "$sha" "$work/lact.rpm" &&
+       identity=$(rpm -qp --qf '%{NAME} %{ARCH}' "$work/lact.rpm" 2>/dev/null) &&
+       [[ "$identity" == "lact x86_64" ]] &&
+       sudo dnf install -y "$work/lact.rpm" < /dev/null && rpm_app_installed lact; then
+      rm -rf -- "$work"
+      ok "LACT installed from the official GitHub release."
+      return 0
+    fi
+    rm -rf -- "$work"
+    return 1
+  done
+  return 1
+}
+
+install_lact() {
+  step "LACT (developer's COPR ilyaz/LACT)"
+  if ! rpm_app_installed lact; then
+    if ! { sudo dnf copr enable -y ilyaz/LACT && install_rpm_apps lact; }; then
+      # New Fedora releases often get COPR builds late. The project also
+      # publishes per-release Fedora RPMs on GitHub: use the newest one for
+      # this release, or the closest older release if not out yet.
+      note "COPR install failed; trying the official GitHub release RPM."
+      try sudo dnf copr disable ilyaz/LACT
+      if ! install_lact_github; then
+        warning "LACT NOT installed (no COPR build and no GitHub RPM for Fedora $FEDORA_VER)."
+        return 1
+      fi
+    fi
+  else
+    ok "LACT already installed."
+  fi
+
+  local unit=/etc/systemd/system/lactd.service
+  if [[ -f "$unit" ]] && grep -q flatpak "$unit"; then
+    note "Removing the Flatpak LACT daemon unit that overrides the RPM's."
+    try sudo systemctl disable --now lactd.service
+    try sudo rm -f -- "$unit"
+    try sudo systemctl daemon-reload
+  fi
+  if flatpak_app_installed "$LACT_FLATPAK"; then
+    note "Removing the Flatpak copy of LACT (replaced by the RPM)."
+    try flatpak uninstall -y --noninteractive "$LACT_FLATPAK"
+  fi
+
+  if sudo systemctl enable --now lactd.service && systemctl is-active --quiet lactd.service; then
+    ok "LACT daemon (lactd) enabled and running."
+    return 0
+  fi
+  warning "LACT installed, but lactd.service is not running. Check: systemctl status lactd"
+  return 1
+}
+
 install_balena_etcher() {
   step "balenaEtcher (official GitHub RPM)"
   if rpm_app_installed balena-etcher; then
@@ -1061,6 +1129,7 @@ install_third_party_apps() {
   install_openlogi || failures=$((failures + 1))
   install_balena_etcher || failures=$((failures + 1))
   install_ventoy || failures=$((failures + 1))
+  install_lact || failures=$((failures + 1))
   install_pxplay || failures=$((failures + 1))
   [[ "$failures" -eq 0 ]]
 }
